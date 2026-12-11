@@ -1,10 +1,10 @@
-name: Build ScriptPad APK
-# Put this file at .github/workflows/build-android.yml in a GitHub repo, push, then
-# open the Actions tab -> run it -> download the "ScriptPad-APK" artifact.
+# Note OTG - tiny floating notepad (bubble + notification + quick tile)
+# Put this file at .github/workflows/note-otg.yml in any GitHub repo,
+# push, then download the "NoteOTG" APK from Actions > Artifacts.
+name: Note OTG
 on:
-  push:
   workflow_dispatch:
-
+  push:
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -12,346 +12,264 @@ jobs:
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '17'
-
+          java-version: 17
       - uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: '8.7'
-
-      - name: Create project files
+          gradle-version: "8.9"
+      - name: Write project
         run: |
-          mkdir -p app/src/main/java/com/example/scriptpad
-          cd app/..
-
+          P=n/app/src/main
+          mkdir -p $P/java/otg/note
+          cd n
           cat > settings.gradle <<'EOF'
-          pluginManagement {
-              repositories { google(); mavenCentral(); gradlePluginPortal() }
-          }
-          dependencyResolutionManagement {
-              repositories { google(); mavenCentral() }
-          }
-          rootProject.name = "ScriptPad"
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          rootProject.name = 'NoteOTG'
           include ':app'
           EOF
-
-          cat > build.gradle <<'EOF'
-          plugins { id 'com.android.application' version '8.2.2' apply false }
-          EOF
-
-          cat > gradle.properties <<'EOF'
-          android.useAndroidX=false
-          org.gradle.jvmargs=-Xmx2g
-          EOF
-
-          cat > app/build.gradle <<'EOF'
-          plugins { id 'com.android.application' }
+          cd ..
+          cat > n/app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.5.2' }
           android {
-              namespace 'com.example.scriptpad'
-              compileSdk 34
-              defaultConfig {
-                  applicationId 'com.example.scriptpad'
-                  minSdk 24
-                  targetSdk 33
-                  versionCode 1
-                  versionName '1.0'
-              }
-              compileOptions {
-                  sourceCompatibility JavaVersion.VERSION_17
-                  targetCompatibility JavaVersion.VERSION_17
-              }
+            namespace 'otg.note'
+            compileSdk 34
+            defaultConfig { applicationId 'otg.note'; minSdk 26; targetSdk 34; versionCode 1; versionName '1.0' }
+            compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
           }
           EOF
-
-          cat > app/src/main/AndroidManifest.xml <<'EOF'
-          <?xml version="1.0" encoding="utf-8"?>
+          cat > $P/AndroidManifest.xml <<'EOF'
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-              <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
-              <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
-              <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
-              <application android:label="ScriptPad" android:theme="@android:style/Theme.Material.Light.NoActionBar">
-                  <activity android:name=".MainActivity" android:exported="true" android:screenOrientation="landscape" android:windowSoftInputMode="adjustResize">
-                      <intent-filter>
-                          <action android:name="android.intent.action.MAIN"/>
-                          <category android:name="android.intent.category.LAUNCHER"/>
-                      </intent-filter>
-                  </activity>
-                  <service android:name=".OverlayService" android:exported="false"/>
-              </application>
+            <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
+            <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+            <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>
+            <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+            <application android:label="Note OTG" android:icon="@android:drawable/ic_menu_edit">
+              <activity android:name=".MainActivity" android:exported="true"
+                  android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN"/>
+                  <category android:name="android.intent.category.LAUNCHER"/>
+                </intent-filter>
+              </activity>
+              <service android:name=".NoteService" android:exported="false"
+                  android:foregroundServiceType="specialUse">
+                <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="floating notepad"/>
+              </service>
+              <service android:name=".QTile" android:label="Note OTG"
+                  android:icon="@android:drawable/ic_menu_edit" android:exported="true"
+                  android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+                <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE"/></intent-filter>
+              </service>
+            </application>
           </manifest>
           EOF
-
-          cat > app/src/main/java/com/example/scriptpad/MainActivity.java <<'EOF'
-          package com.example.scriptpad;
-
+          cat > $P/java/otg/note/MainActivity.java <<'EOF'
+          package otg.note;
           import android.app.Activity;
           import android.content.Intent;
+          import android.content.pm.PackageManager;
           import android.net.Uri;
           import android.os.Build;
           import android.os.Bundle;
           import android.provider.Settings;
-          import android.view.Gravity;
-          import android.widget.Button;
-          import android.widget.EditText;
-          import android.widget.LinearLayout;
           import android.widget.Toast;
-
           public class MainActivity extends Activity {
-              EditText et;
-
-              @Override
-              protected void onCreate(Bundle b) {
-                  super.onCreate(b);
-                  if (Build.VERSION.SDK_INT >= 33) {
-                      requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 1);
-                  }
-                  LinearLayout root = new LinearLayout(this);
-                  root.setOrientation(LinearLayout.VERTICAL);
-                  root.setPadding(24, 48, 24, 24);
-
-                  et = new EditText(this);
-                  et.setTextSize(8);
-                  et.setGravity(Gravity.TOP);
-                  et.setHint("Write / paste your script here");
-                  et.setText(getSharedPreferences("s", 0).getString("t", ""));
-                  root.addView(et, new LinearLayout.LayoutParams(-1, 0, 1f));
-
-                  Button start = new Button(this);
-                  start.setText("Save & Show Overlay");
-                  start.setOnClickListener(v -> {
-                      getSharedPreferences("s", 0).edit().putString("t", et.getText().toString()).apply();
-                      if (!Settings.canDrawOverlays(this)) {
-                          Toast.makeText(this, "Allow 'Display over other apps', then tap again", Toast.LENGTH_LONG).show();
-                          startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                                  Uri.parse("package:" + getPackageName())));
-                          return;
-                      }
-                      Intent i = new Intent(this, OverlayService.class);
-                      if (Build.VERSION.SDK_INT >= 26) startForegroundService(i); else startService(i);
-                      Toast.makeText(this, "Overlay on. Open your camera.", Toast.LENGTH_SHORT).show();
-                  });
-                  root.addView(start);
-
-                  Button stop = new Button(this);
-                  stop.setText("Hide Overlay");
-                  stop.setOnClickListener(v -> stopService(new Intent(this, OverlayService.class)));
-                  root.addView(stop);
-
-                  setContentView(root);
+            protected void onCreate(Bundle b) {
+              super.onCreate(b);
+              if (!Settings.canDrawOverlays(this)) {
+                Toast.makeText(this, "Allow 'Display over other apps', then open again", Toast.LENGTH_LONG).show();
+                startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + getPackageName())));
+                finish();
+                return;
               }
+              if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED) {
+                requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 1);
+                return;
+              }
+              go();
+            }
+            public void onRequestPermissionsResult(int c, String[] p, int[] r) { go(); }
+            void go() {
+              startForegroundService(new Intent(this, NoteService.class).setAction("SHOW"));
+              finish();
+            }
           }
           EOF
-
-          cat > app/src/main/java/com/example/scriptpad/OverlayService.java <<'EOF'
-          package com.example.scriptpad;
-
-          import android.app.Notification;
-          import android.app.NotificationChannel;
-          import android.app.NotificationManager;
-          import android.app.Service;
+          cat > $P/java/otg/note/QTile.java <<'EOF'
+          package otg.note;
           import android.content.Intent;
-          import android.graphics.Color;
-          import android.graphics.PixelFormat;
-          import android.os.Build;
-          import android.os.IBinder;
-          import android.util.TypedValue;
-          import android.view.Gravity;
-          import android.view.MotionEvent;
-          import android.view.View;
-          import android.view.WindowManager;
-          import android.widget.Button;
-          import android.widget.LinearLayout;
-          import android.widget.ScrollView;
-          import android.widget.TextView;
-
-          public class OverlayService extends Service {
-              WindowManager wm;
-              LinearLayout box;
-              TextView tv;
-              float size = 6f;
-
-              @Override public IBinder onBind(Intent i) { return null; }
-
-              @Override
-              public int onStartCommand(Intent intent, int flags, int startId) {
-                  if (Build.VERSION.SDK_INT >= 26) {
-                      NotificationChannel ch = new NotificationChannel("sp", "ScriptPad", NotificationManager.IMPORTANCE_LOW);
-                      getSystemService(NotificationManager.class).createNotificationChannel(ch);
-                      Notification n = new Notification.Builder(this, "sp")
-                              .setContentTitle("ScriptPad overlay running")
-                              .setSmallIcon(android.R.drawable.ic_menu_edit).build();
-                      startForeground(1, n);
-                  }
-                  if (box != null) { wm.removeView(box); box = null; }
-                  show();
-                  listen();
-                  return START_STICKY;
-              }
-
-              boolean lastLand;
-              android.hardware.display.DisplayManager dmgr;
-              android.hardware.display.DisplayManager.DisplayListener dl;
-
-              void check() {
-                  if (box == null) return;
-                  android.util.DisplayMetrics m = new android.util.DisplayMetrics();
-                  wm.getDefaultDisplay().getRealMetrics(m);
-                  boolean land = m.widthPixels > m.heightPixels;
-                  if (land != lastLand) {
-                      wm.removeView(box);
-                      box = null;
-                      show();
-                  }
-              }
-
-              @Override
-              public void onConfigurationChanged(android.content.res.Configuration c) {
-                  super.onConfigurationChanged(c);
-                  check();
-              }
-
-              void listen() {
-                  if (dl != null) return;
-                  dmgr = (android.hardware.display.DisplayManager) getSystemService(DISPLAY_SERVICE);
-                  dl = new android.hardware.display.DisplayManager.DisplayListener() {
-                      @Override public void onDisplayAdded(int id) {}
-                      @Override public void onDisplayRemoved(int id) {}
-                      @Override public void onDisplayChanged(int id) { check(); }
-                  };
-                  dmgr.registerDisplayListener(dl, new android.os.Handler(android.os.Looper.getMainLooper()));
-              }
-
-              void show() {
-                  wm = (WindowManager) getSystemService(WINDOW_SERVICE);
-                  android.util.DisplayMetrics dm = new android.util.DisplayMetrics();
-                  wm.getDefaultDisplay().getRealMetrics(dm);
-                  int w = dm.widthPixels;
-                  int h = dm.heightPixels;
-                  boolean land = w > h;
-                  lastLand = land;
-
-                  final WindowManager.LayoutParams p = new WindowManager.LayoutParams(
-                          land ? (int) (w * 0.35) : w / 2, land ? h / 2 : h / 3,
-                          Build.VERSION.SDK_INT >= 26 ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-                                  : WindowManager.LayoutParams.TYPE_PHONE,
-                          WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-                                  | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
-                          PixelFormat.TRANSLUCENT);
-                  p.gravity = Gravity.TOP | Gravity.START;
-                  p.x = w - p.width;
-                  p.y = 0;
-
-                  box = new LinearLayout(this);
-                  box.setOrientation(LinearLayout.VERTICAL);
-                  box.setBackgroundColor(Color.argb(190, 0, 0, 0));
-
-                  // header: drag handle + font - / + + close
-                  LinearLayout bar = new LinearLayout(this);
-                  bar.setBackgroundColor(Color.argb(255, 60, 60, 60));
-                  TextView drag = new TextView(this);
-                  drag.setText("  ::: drag");
-                  drag.setTextColor(Color.WHITE);
-                  drag.setTextSize(10);
-                  bar.addView(drag, new LinearLayout.LayoutParams(0, -2, 1f));
-                  bar.addView(btn("-", v -> { size = Math.max(3f, size - 0.5f); tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, size); }));
-                  bar.addView(btn("+", v -> { size += 0.5f; tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, size); }));
-                  bar.addView(btn("X", v -> stopSelf()));
-                  box.addView(bar);
-
-                  drag.setOnTouchListener(new View.OnTouchListener() {
-                      int ox, oy; float tx, ty;
-                      @Override public boolean onTouch(View v, MotionEvent e) {
-                          if (e.getAction() == MotionEvent.ACTION_DOWN) {
-                              ox = p.x; oy = p.y; tx = e.getRawX(); ty = e.getRawY();
-                          } else if (e.getAction() == MotionEvent.ACTION_MOVE) {
-                              p.x = ox + (int) (e.getRawX() - tx);
-                              p.y = oy + (int) (e.getRawY() - ty);
-                              wm.updateViewLayout(box, p);
-                          }
-                          return true;
-                      }
-                  });
-
-                  ScrollView sv = new ScrollView(this);
-                  tv = new TextView(this);
-                  tv.setTextColor(Color.WHITE);
-                  tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, size);
-                  tv.setPadding(8, 4, 8, 4);
-                  tv.setText(getSharedPreferences("s", 0).getString("t", ""));
-                  sv.addView(tv);
-                  box.addView(sv, new LinearLayout.LayoutParams(-1, 0, 1f));
-
-                  LinearLayout foot = new LinearLayout(this);
-                  foot.setBackgroundColor(Color.argb(255, 60, 60, 60));
-                  TextView hl = handle("\u25E3");
-                  TextView hr = handle("\u25E2");
-                  View gap = new View(this);
-                  foot.addView(hl, new LinearLayout.LayoutParams(80, 60));
-                  foot.addView(gap, new LinearLayout.LayoutParams(0, 1, 1f));
-                  foot.addView(hr, new LinearLayout.LayoutParams(80, 60));
-                  box.addView(foot);
-                  resizer(hl, true, p);
-                  resizer(hr, false, p);
-
-                  wm.addView(box, p);
-              }
-
-              TextView handle(String s) {
-                  TextView t = new TextView(this);
-                  t.setText(s);
-                  t.setTextColor(Color.WHITE);
-                  t.setTextSize(18);
-                  t.setGravity(Gravity.CENTER);
-                  return t;
-              }
-
-              void resizer(View v, final boolean left, final WindowManager.LayoutParams p) {
-                  v.setOnTouchListener(new View.OnTouchListener() {
-                      int ox, ow, oh; float tx, ty;
-                      @Override public boolean onTouch(View view, MotionEvent e) {
-                          if (e.getAction() == MotionEvent.ACTION_DOWN) {
-                              ox = p.x; ow = p.width; oh = p.height;
-                              tx = e.getRawX(); ty = e.getRawY();
-                          } else if (e.getAction() == MotionEvent.ACTION_MOVE) {
-                              int dx = (int) (e.getRawX() - tx);
-                              int dy = (int) (e.getRawY() - ty);
-                              p.height = Math.max(150, oh + dy);
-                              if (left) {
-                                  int nw = ow - dx;
-                                  if (nw >= 200) { p.width = nw; p.x = ox + dx; }
-                              } else {
-                                  p.width = Math.max(200, ow + dx);
-                              }
-                              wm.updateViewLayout(box, p);
-                          }
-                          return true;
-                      }
-                  });
-              }
-
-              Button btn(String t, View.OnClickListener l) {
-                  Button b = new Button(this);
-                  b.setText(t);
-                  b.setTextSize(10);
-                  b.setMinWidth(0); b.setMinimumWidth(0);
-                  b.setMinHeight(0); b.setMinimumHeight(0);
-                  b.setPadding(24, 4, 24, 4);
-                  b.setOnClickListener(l);
-                  return b;
-              }
-
-              @Override
-              public void onDestroy() {
-                  if (dmgr != null && dl != null) dmgr.unregisterDisplayListener(dl);
-                  if (box != null) wm.removeView(box);
-                  super.onDestroy();
-              }
+          import android.provider.Settings;
+          import android.service.quicksettings.TileService;
+          public class QTile extends TileService {
+            public void onClick() {
+              if (Settings.canDrawOverlays(this))
+                startForegroundService(new Intent(this, NoteService.class).setAction("SHOW"));
+            }
           }
           EOF
+          cat > $P/java/otg/note/NoteService.java <<'EOF'
+          package otg.note;
+          import android.app.*;
+          import android.content.*;
+          import android.graphics.PixelFormat;
+          import android.graphics.drawable.GradientDrawable;
+          import android.os.*;
+          import android.text.*;
+          import android.view.*;
+          import android.view.inputmethod.InputMethodManager;
+          import android.widget.*;
+          import java.io.*;
+          public class NoteService extends Service {
+            WindowManager wm;
+            TextView bub;
+            LinearLayout pan;
+            EditText et;
+            WindowManager.LayoutParams bp, pp;
+            Handler h = new Handler(Looper.getMainLooper());
+            boolean open;
+            File f;
+            Runnable sv = () -> save();
+            public IBinder onBind(Intent i) { return null; }
+            int dp(int v) { return Math.round(v * getResources().getDisplayMetrics().density); }
+            PendingIntent pi(String a) {
+              return PendingIntent.getService(this, a.hashCode(), new Intent(this, NoteService.class).setAction(a),
+                  PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+            }
+            Button btn(Context c, String t, View.OnClickListener l) {
+              Button b = new Button(c);
+              b.setText(t); b.setAllCaps(false); b.setMinWidth(0); b.setMinimumWidth(0);
+              b.setOnClickListener(l);
+              return b;
+            }
+            public void onCreate() {
+              super.onCreate();
+              wm = (WindowManager) getSystemService(WINDOW_SERVICE);
+              f = new File(getFilesDir(), "n.txt");
+              getSystemService(NotificationManager.class).createNotificationChannel(
+                  new NotificationChannel("n", "Note OTG", NotificationManager.IMPORTANCE_LOW));
+              Notification n = new Notification.Builder(this, "n")
+                  .setSmallIcon(android.R.drawable.ic_menu_edit)
+                  .setContentTitle("Note OTG").setContentText("Tap to write")
+                  .setContentIntent(pi("SHOW")).setOngoing(true)
+                  .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Quit", pi("STOP")).build();
+              if (Build.VERSION.SDK_INT >= 34) startForeground(1, n, 1 << 30); else startForeground(1, n);
 
-      - name: Build APK
-        run: gradle assembleDebug --no-daemon
+              Context c = new ContextThemeWrapper(this, android.R.style.Theme_DeviceDefault_Light);
+              int type = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY;
 
+              // editor panel
+              et = new EditText(c);
+              et.setHint("Type here...");
+              et.setTextColor(0xFF111111);
+              et.setGravity(Gravity.TOP | Gravity.START);
+              et.setBackground(null);
+              et.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+              if (f.exists()) try {
+                byte[] b = new byte[(int) f.length()];
+                try (FileInputStream in = new FileInputStream(f)) {
+                  int r = 0, k;
+                  while (r < b.length && (k = in.read(b, r, b.length - r)) > 0) r += k;
+                }
+                et.setText(new String(b, "UTF-8"));
+              } catch (Exception e) {}
+              et.addTextChangedListener(new TextWatcher() {
+                public void beforeTextChanged(CharSequence s, int a, int b, int d) {}
+                public void onTextChanged(CharSequence s, int a, int b, int d) {}
+                public void afterTextChanged(Editable s) { h.removeCallbacks(sv); h.postDelayed(sv, 700); }
+              });
+              pan = new LinearLayout(c);
+              pan.setOrientation(LinearLayout.VERTICAL);
+              pan.setPadding(dp(8), dp(8), dp(8), dp(8));
+              GradientDrawable pg = new GradientDrawable();
+              pg.setColor(0xFFFAFAFA); pg.setCornerRadius(dp(16)); pg.setStroke(dp(1), 0xFF999999);
+              pan.setBackground(pg);
+              LinearLayout bar = new LinearLayout(c);
+              bar.setGravity(Gravity.CENTER_VERTICAL);
+              TextView tt = new TextView(c);
+              tt.setText("Note OTG"); tt.setTextColor(0xFF111111); tt.setPadding(dp(8), 0, 0, 0);
+              bar.addView(tt, new LinearLayout.LayoutParams(0, -2, 1));
+              bar.addView(btn(c, "Copy", v -> {
+                ((ClipboardManager) getSystemService(CLIPBOARD_SERVICE))
+                    .setPrimaryClip(ClipData.newPlainText("Note OTG", et.getText().toString()));
+                Toast.makeText(this, "Copied", Toast.LENGTH_SHORT).show();
+              }));
+              bar.addView(btn(c, "Hide", v -> toggle(false)));
+              pan.addView(bar);
+              pan.addView(et, new LinearLayout.LayoutParams(-1, 0, 1));
+              DisplayMetrics dm = getResources().getDisplayMetrics();
+              pp = new WindowManager.LayoutParams((int) (dm.widthPixels * .92), (int) (dm.heightPixels * .45), type,
+                  WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL, PixelFormat.TRANSLUCENT);
+              pp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+              pp.y = dp(50);
+
+              // floating bubble
+              bub = new TextView(c);
+              bub.setText("N"); bub.setTextColor(-1); bub.setTextSize(20); bub.setGravity(Gravity.CENTER);
+              GradientDrawable g = new GradientDrawable();
+              g.setShape(GradientDrawable.OVAL); g.setColor(0xE62962FF);
+              bub.setBackground(g);
+              bp = new WindowManager.LayoutParams(dp(52), dp(52), type,
+                  WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT);
+              bp.gravity = Gravity.TOP | Gravity.START;
+              bp.x = dp(8); bp.y = dp(220);
+              bub.setOnTouchListener(new View.OnTouchListener() {
+                float dx, dy, mx, my; int sx, sy; boolean mv;
+                public boolean onTouch(View v, MotionEvent e) {
+                  switch (e.getAction()) {
+                    case MotionEvent.ACTION_DOWN:
+                      sx = bp.x; sy = bp.y; dx = e.getRawX(); dy = e.getRawY(); mv = false; return true;
+                    case MotionEvent.ACTION_MOVE:
+                      mx = e.getRawX() - dx; my = e.getRawY() - dy;
+                      if (Math.abs(mx) + Math.abs(my) > dp(8)) mv = true;
+                      if (mv) { bp.x = (int) (sx + mx); bp.y = (int) (sy + my); wm.updateViewLayout(v, bp); }
+                      return true;
+                    case MotionEvent.ACTION_UP:
+                      if (!mv) toggle(true);
+                      return true;
+                  }
+                  return false;
+                }
+              });
+              wm.addView(bub, bp);
+            }
+            void toggle(boolean o) {
+              if (o && !open) {
+                wm.addView(pan, pp);
+                bub.setVisibility(View.GONE);
+                open = true;
+                et.requestFocus();
+                h.postDelayed(() -> ((InputMethodManager) getSystemService(INPUT_METHOD_SERVICE)).showSoftInput(et, 1), 250);
+              } else if (!o && open) {
+                save();
+                wm.removeView(pan);
+                bub.setVisibility(View.VISIBLE);
+                open = false;
+              }
+            }
+            void save() {
+              try (FileOutputStream o = new FileOutputStream(f)) {
+                o.write(et.getText().toString().getBytes("UTF-8"));
+              } catch (Exception e) {}
+            }
+            public int onStartCommand(Intent i, int fl, int id) {
+              String a = i == null ? null : i.getAction();
+              if ("STOP".equals(a)) { stopSelf(); return START_NOT_STICKY; }
+              if ("SHOW".equals(a)) toggle(true);
+              return START_STICKY;
+            }
+            public void onDestroy() {
+              save();
+              h.removeCallbacksAndMessages(null);
+              try { wm.removeView(bub); } catch (Exception e) {}
+              if (open) try { wm.removeView(pan); } catch (Exception e) {}
+              super.onDestroy();
+            }
+          }
+          EOF
+      - name: Build
+        working-directory: n
+        run: gradle assembleDebug --no-daemon -q
       - uses: actions/upload-artifact@v4
         with:
-          name: ScriptPad-APK
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: NoteOTG
+          path: n/app/build/outputs/apk/debug/app-debug.apk
