@@ -1,0 +1,959 @@
+# Float Notes: a tiny floating notepad for Android.
+# Drop this single file in your repo at  .github/workflows/floatnotes-release.yml
+# Push to main (or run it manually). It generates the whole app, builds a SIGNED RELEASE apk
+# and publishes it under the repo's "Releases".
+#
+# Optional (recommended) repo secrets so every build uses the SAME signing key and updates install over old ones:
+#   KEYSTORE_BASE64    base64 of your .jks file     (base64 -w0 my.jks)
+#   KEYSTORE_PASSWORD  store + key password
+#   KEY_ALIAS          key alias (defaults to "floatnotes")
+# Without them a throwaway key is generated per build (installs fine, but you must uninstall before updating).
+
+name: Float Notes release
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Android SDK
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-34" "build-tools;34.0.0" > /dev/null || true
+
+      - name: Generate project
+        run: |
+          mkdir -p fn && cd fn
+          P=app/src/main
+          J=$P/java/app/floatnotes
+          mkdir -p $J $P/assets $P/res/values $P/res/drawable $P/res/mipmap-anydpi-v26
+
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement {
+            repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+            repositories { google(); mavenCentral() }
+          }
+          rootProject.name = 'FloatNotes'
+          include ':app'
+          EOF
+
+          cat > build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.5.2' apply false }
+          EOF
+
+          cat > gradle.properties <<'EOF'
+          org.gradle.jvmargs=-Xmx2048m
+          android.nonTransitiveRClass=true
+          EOF
+
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' }
+
+          android {
+            namespace 'app.floatnotes'
+            compileSdk 34
+            defaultConfig {
+              applicationId 'app.floatnotes'
+              minSdk 26
+              targetSdk 34
+              versionCode Integer.parseInt(System.getenv("VERSION_CODE") ?: "1")
+              versionName "1." + (System.getenv("VERSION_CODE") ?: "0")
+            }
+            signingConfigs {
+              release {
+                storeFile file(System.getenv("KS_FILE"))
+                storePassword System.getenv("KS_PASS")
+                keyAlias System.getenv("KEY_ALIAS")
+                keyPassword System.getenv("KS_PASS")
+              }
+            }
+            buildTypes {
+              release {
+                minifyEnabled true
+                shrinkResources true
+                signingConfig signingConfigs.release
+                proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+              }
+            }
+            compileOptions {
+              sourceCompatibility JavaVersion.VERSION_17
+              targetCompatibility JavaVersion.VERSION_17
+            }
+            lint { checkReleaseBuilds false }
+          }
+          EOF
+
+          echo "# no extra rules needed: zero dependencies" > app/proguard-rules.pro
+
+          cat > $P/AndroidManifest.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
+            <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+            <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>
+            <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+            <application
+              android:label="Float Notes"
+              android:icon="@mipmap/ic_launcher"
+              android:roundIcon="@mipmap/ic_launcher_round"
+              android:allowBackup="true"
+              android:theme="@style/App">
+              <activity
+                android:name=".MainActivity"
+                android:exported="true"
+                android:excludeFromRecents="true"
+                android:theme="@style/Trans">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN"/>
+                  <category android:name="android.intent.category.LAUNCHER"/>
+                </intent-filter>
+              </activity>
+              <service
+                android:name=".NoteService"
+                android:exported="false"
+                android:foregroundServiceType="specialUse">
+                <property
+                  android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                  android:value="Floating notepad overlay controlled from a notification"/>
+              </service>
+            </application>
+          </manifest>
+          EOF
+
+          cat > $P/res/values/styles.xml <<'EOF'
+          <resources>
+            <style name="App" parent="android:Theme.DeviceDefault.NoActionBar"/>
+            <style name="Trans" parent="android:Theme.DeviceDefault.NoActionBar">
+              <item name="android:windowIsTranslucent">true</item>
+              <item name="android:windowBackground">@android:color/transparent</item>
+            </style>
+          </resources>
+          EOF
+
+          cat > $P/res/values/colors.xml <<'EOF'
+          <resources>
+            <color name="ic_bg">#FFD43B</color>
+          </resources>
+          EOF
+
+          # ---------- icon: yellow tile, dark notepad with folded corner and cream lines ----------
+          cat > $P/res/drawable/ic_launcher_foreground.xml <<'EOF'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+            android:width="108dp" android:height="108dp"
+            android:viewportWidth="108" android:viewportHeight="108">
+            <path android:fillColor="#141414"
+              android:pathData="M39,28 H62 L74,40 V77 A3,3 0 0 1 71,80 H39 A3,3 0 0 1 36,77 V31 A3,3 0 0 1 39,28 Z"/>
+            <path android:fillColor="#4A4A4A"
+              android:pathData="M62,28 L74,40 H65 A3,3 0 0 1 62,37 Z"/>
+            <path android:fillColor="#FFF4D6" android:pathData="M42,48 H60 V51 H42 Z"/>
+            <path android:fillColor="#FFF4D6" android:pathData="M42,55 H68 V58 H42 Z"/>
+            <path android:fillColor="#FFD43B" android:pathData="M42,62 H54 V65 H42 Z"/>
+          </vector>
+          EOF
+
+          cat > $P/res/mipmap-anydpi-v26/ic_launcher.xml <<'EOF'
+          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+            <background android:drawable="@color/ic_bg"/>
+            <foreground android:drawable="@drawable/ic_launcher_foreground"/>
+          </adaptive-icon>
+          EOF
+          cp $P/res/mipmap-anydpi-v26/ic_launcher.xml $P/res/mipmap-anydpi-v26/ic_launcher_round.xml
+
+          # notification / bubble glyph
+          cat > $P/res/drawable/ic_note.xml <<'EOF'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+            android:width="24dp" android:height="24dp"
+            android:viewportWidth="24" android:viewportHeight="24">
+            <path android:fillColor="#FFFFFFFF" android:fillType="evenOdd"
+              android:pathData="M6,3 H14 L19,8 V19 A2,2 0 0 1 17,21 H6 A2,2 0 0 1 4,19 V5 A2,2 0 0 1 6,3 Z M7,11 H16 V12.5 H7 Z M7,14.5 H16 V16 H7 Z"/>
+          </vector>
+          EOF
+
+          cat > $P/res/drawable/cursor.xml <<'EOF'
+          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+            <solid android:color="#FFD43B"/>
+            <size android:width="2dp" android:height="20dp"/>
+          </shape>
+          EOF
+
+          # ---------- Store ----------
+          cat > $J/Store.java <<'EOF'
+          package app.floatnotes;
+
+          import android.content.Context;
+          import android.content.SharedPreferences;
+          import java.util.ArrayList;
+          import org.json.JSONArray;
+
+          class Store {
+            final SharedPreferences p;
+            final ArrayList<String> notes = new ArrayList<>();
+            int cur;
+
+            Store(Context c) {
+              p = c.getSharedPreferences("floatnotes", Context.MODE_PRIVATE);
+              try {
+                JSONArray a = new JSONArray(p.getString("notes", "[]"));
+                for (int i = 0; i < a.length(); i++) notes.add(a.getString(i));
+              } catch (Exception ignored) {}
+              if (notes.isEmpty()) notes.add("");
+              cur = Math.max(0, Math.min(p.getInt("cur", 0), notes.size() - 1));
+            }
+
+            void save() {
+              JSONArray a = new JSONArray();
+              for (String s : notes) a.put(s);
+              p.edit().putString("notes", a.toString()).putInt("cur", cur).commit();
+            }
+
+            int i(String k, int d) { return p.getInt(k, d); }
+            void put(String k, int v) { p.edit().putInt(k, v).apply(); }
+          }
+          EOF
+
+          # ---------- MainActivity: permissions gate, then hands over to the service ----------
+          cat > $J/MainActivity.java <<'EOF'
+          package app.floatnotes;
+
+          import android.app.Activity;
+          import android.content.Intent;
+          import android.content.pm.PackageManager;
+          import android.graphics.Typeface;
+          import android.net.Uri;
+          import android.os.Build;
+          import android.provider.Settings;
+          import android.view.Gravity;
+          import android.util.TypedValue;
+          import android.widget.LinearLayout;
+          import android.widget.TextView;
+          import android.graphics.drawable.GradientDrawable;
+
+          public class MainActivity extends Activity {
+            boolean asked, gated;
+
+            @Override protected void onResume() { super.onResume(); go(); }
+
+            @Override public void onRequestPermissionsResult(int rc, String[] p, int[] r) { go(); }
+
+            void go() {
+              if (isFinishing()) return;
+              if (!Settings.canDrawOverlays(this)) { gate(); return; }
+              if (Build.VERSION.SDK_INT >= 33 && !asked
+                  && checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED) {
+                asked = true;
+                requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 1);
+                return;
+              }
+              startForegroundService(new Intent(this, NoteService.class).setAction(NoteService.A_SHOW));
+              finish();
+            }
+
+            void gate() {
+              if (gated) return;
+              gated = true;
+              float d = getResources().getDisplayMetrics().density;
+              Typeface sans = NoteService.sansFont(this), serif = NoteService.serifFont(this);
+              LinearLayout r = new LinearLayout(this);
+              r.setOrientation(LinearLayout.VERTICAL);
+              r.setGravity(Gravity.CENTER);
+              r.setBackgroundColor(0xFF141414);
+              int pad = (int) (32 * d);
+              r.setPadding(pad, pad, pad, pad);
+
+              TextView a = new TextView(this);
+              a.setText("Float Notes");
+              a.setTypeface(sans);
+              a.setTextSize(TypedValue.COMPLEX_UNIT_SP, 36);
+              a.setLetterSpacing(-0.07f);
+              a.setTextColor(0xFFF2EDE0);
+              a.setGravity(Gravity.CENTER);
+
+              TextView b = new TextView(this);
+              b.setText("One permission, so your notepad can float above every app.");
+              b.setTypeface(serif);
+              b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 21);
+              b.setTextColor(0x99F2EDE0);
+              b.setGravity(Gravity.CENTER);
+              b.setPadding(0, (int) (10 * d), 0, (int) (28 * d));
+
+              TextView btn = new TextView(this);
+              btn.setText("Grant permission");
+              btn.setTypeface(sans);
+              btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+              btn.setLetterSpacing(-0.07f);
+              btn.setTextColor(0xFF141414);
+              btn.setGravity(Gravity.CENTER);
+              btn.setPadding((int) (24 * d), (int) (14 * d), (int) (24 * d), (int) (14 * d));
+              GradientDrawable g = new GradientDrawable();
+              g.setColor(0xFFFFD43B);
+              g.setCornerRadius(40 * d);
+              btn.setBackground(g);
+              btn.setOnClickListener(v -> startActivity(new Intent(
+                  Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + getPackageName()))));
+
+              r.addView(a);
+              r.addView(b);
+              r.addView(btn);
+              setContentView(r);
+            }
+          }
+          EOF
+
+          # ---------- NoteService: notification controller + floating panel + bubble ----------
+          cat > $J/NoteService.java <<'EOF'
+          package app.floatnotes;
+
+          import android.app.Notification;
+          import android.app.NotificationChannel;
+          import android.app.NotificationManager;
+          import android.app.PendingIntent;
+          import android.app.Service;
+          import android.content.ClipData;
+          import android.content.ClipboardManager;
+          import android.content.Context;
+          import android.content.Intent;
+          import android.content.pm.ServiceInfo;
+          import android.content.res.Configuration;
+          import android.graphics.Canvas;
+          import android.graphics.Paint;
+          import android.graphics.PixelFormat;
+          import android.graphics.Typeface;
+          import android.graphics.drawable.GradientDrawable;
+          import android.os.Build;
+          import android.os.Handler;
+          import android.os.IBinder;
+          import android.os.Looper;
+          import android.provider.Settings;
+          import android.text.Editable;
+          import android.text.InputType;
+          import android.text.TextWatcher;
+          import android.util.DisplayMetrics;
+          import android.util.TypedValue;
+          import android.view.ContextThemeWrapper;
+          import android.view.Gravity;
+          import android.view.KeyEvent;
+          import android.view.MotionEvent;
+          import android.view.View;
+          import android.view.WindowManager;
+          import android.view.inputmethod.InputMethodManager;
+          import android.widget.EditText;
+          import android.widget.FrameLayout;
+          import android.widget.HorizontalScrollView;
+          import android.widget.ImageView;
+          import android.widget.LinearLayout;
+          import android.widget.TextView;
+          import android.widget.Toast;
+
+          public class NoteService extends Service {
+            static final String A_SHOW = "app.floatnotes.SHOW", A_TOGGLE = "app.floatnotes.TOGGLE",
+                A_COPY = "app.floatnotes.COPY", A_QUIT = "app.floatnotes.QUIT";
+            static final String CH = "ctl";
+            static final int NID = 7;
+            static final int INK = 0xF2141414, CREAM = 0xFFF2EDE0, DIM = 0x99F2EDE0, YEL = 0xFFFFD43B, CHIP = 0x22FFFFFF;
+            static final float TRACK = -0.07f; // very tight Space Grotesk tracking (em)
+            static final int NOFOCUS = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE;
+
+            WindowManager wm;
+            InputMethodManager imm;
+            Handler h;
+            Store st;
+            Context ui;
+            Typeface sans, serif;
+            float dens;
+            int sw, sh;
+            boolean dead, expanded, pAdded, bAdded, loading, confirm;
+            String sig = "";
+
+            Root panel;
+            FrameLayout bubble;
+            WindowManager.LayoutParams plp, blp;
+            EditText ed;
+            LinearLayout tabs;
+            HorizontalScrollView tabScroll;
+            TextView counter, copyBtn, delBtn;
+
+            final Runnable saveR = () -> { st.save(); refreshTabs(); notifyUpdate(); };
+            final Runnable resetCopy = () -> { if (copyBtn != null) copyBtn.setText("copy"); };
+            final Runnable resetDel = () -> { confirm = false; if (delBtn != null) delBtn.setText("delete"); };
+            final Runnable showIme = () -> {
+              if (pAdded && ed != null && (plp.flags & NOFOCUS) == 0) {
+                ed.requestFocus();
+                imm.showSoftInput(ed, InputMethodManager.SHOW_IMPLICIT);
+              }
+            };
+
+            // ---------- fonts (bundled in assets by the workflow) ----------
+            static Typeface sansFont(Context c) {
+              try {
+                if (Build.VERSION.SDK_INT >= 26) {
+                  Typeface t = new Typeface.Builder(c.getAssets(), "SpaceGrotesk.ttf")
+                      .setFontVariationSettings("'wght' 700").build();
+                  if (t != null) return t;
+                }
+              } catch (Throwable ignored) {}
+              return Typeface.create("sans-serif-medium", Typeface.BOLD);
+            }
+
+            static Typeface serifFont(Context c) {
+              try { return Typeface.createFromAsset(c.getAssets(), "InstrumentSerif.ttf"); }
+              catch (Throwable e) { return Typeface.SERIF; }
+            }
+
+            // ---------- lifecycle ----------
+            @Override public void onCreate() {
+              super.onCreate();
+              dens = getResources().getDisplayMetrics().density;
+              h = new Handler(Looper.getMainLooper());
+              wm = (WindowManager) getSystemService(WINDOW_SERVICE);
+              imm = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+              st = new Store(this);
+              expanded = st.i("exp", 1) == 1;
+
+              NotificationChannel c = new NotificationChannel(CH, "Notepad controller", NotificationManager.IMPORTANCE_LOW);
+              c.setShowBadge(false);
+              c.setLockscreenVisibility(Notification.VISIBILITY_PRIVATE);
+              getSystemService(NotificationManager.class).createNotificationChannel(c);
+
+              try {
+                if (Build.VERSION.SDK_INT >= 34)
+                  startForeground(NID, notif(), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+                else startForeground(NID, notif());
+              } catch (Throwable t) { dead = true; stopSelf(); return; }
+
+              if (!Settings.canDrawOverlays(this)) { dead = true; stopSelf(); return; }
+
+              ui = new ContextThemeWrapper(this, android.R.style.Theme_DeviceDefault);
+              sans = sansFont(this);
+              serif = serifFont(this);
+              build();
+              if (expanded) expand(); else minimize();
+            }
+
+            @Override public int onStartCommand(Intent in, int f, int id) {
+              if (dead) return START_NOT_STICKY;
+              String a = in == null ? null : in.getAction();
+              if (A_QUIT.equals(a)) { quit(); return START_NOT_STICKY; }
+              if (A_TOGGLE.equals(a)) toggle();
+              else if (A_COPY.equals(a)) copyCurrent();
+              else if (A_SHOW.equals(a)) expand();
+              return START_STICKY;
+            }
+
+            @Override public void onConfigurationChanged(Configuration n) {
+              super.onConfigurationChanged(n);
+              if (dead) return;
+              metrics();
+              clampLp(plp); clampLp(blp);
+              if (pAdded) upd(panel, plp);
+              if (bAdded) upd(bubble, blp);
+            }
+
+            @Override public void onDestroy() {
+              if (!dead) {
+                h.removeCallbacksAndMessages(null);
+                st.save();
+                if (pAdded) rm(panel);
+                if (bAdded) rm(bubble);
+              }
+              super.onDestroy();
+            }
+
+            @Override public IBinder onBind(Intent i) { return null; }
+
+            // ---------- helpers ----------
+            int dp(float v) { return Math.round(v * dens); }
+
+            void metrics() {
+              DisplayMetrics m = getResources().getDisplayMetrics();
+              sw = m.widthPixels; sh = m.heightPixels;
+            }
+
+            void rm(View v) { try { wm.removeView(v); } catch (Exception ignored) {} }
+            void upd(View v, WindowManager.LayoutParams lp) { try { wm.updateViewLayout(v, lp); } catch (Exception ignored) {} }
+
+            void clampLp(WindowManager.LayoutParams lp) {
+              lp.x = Math.max(-(lp.width - dp(80)), Math.min(lp.x, sw - dp(80)));
+              lp.y = Math.max(0, Math.min(lp.y, sh - dp(80)));
+            }
+
+            GradientDrawable rounded(int color, float r, int stroke) {
+              GradientDrawable g = new GradientDrawable();
+              g.setColor(color);
+              g.setCornerRadius(dp(r));
+              if (stroke != 0) g.setStroke(dp(1), stroke);
+              return g;
+            }
+
+            TextView t(String s, float sp, int color, Typeface tf, float ls) {
+              TextView v = new TextView(ui);
+              v.setText(s);
+              v.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp);
+              v.setTextColor(color);
+              v.setTypeface(tf);
+              v.setLetterSpacing(ls);
+              v.setIncludeFontPadding(false);
+              return v;
+            }
+
+            TextView pill(String s, int bg, int fg) {
+              TextView v = t(s, 13, fg, sans, TRACK);
+              v.setPadding(dp(12), 0, dp(12), 0);
+              v.setGravity(Gravity.CENTER);
+              v.setBackground(rounded(bg, 15, 0));
+              return v;
+            }
+
+            WindowManager.LayoutParams mk(int w, int hh) {
+              WindowManager.LayoutParams l = new WindowManager.LayoutParams(w, hh,
+                  WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                  NOFOCUS | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL | WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH,
+                  PixelFormat.TRANSLUCENT);
+              l.gravity = Gravity.TOP | Gravity.START;
+              return l;
+            }
+
+            // The panel only grabs keyboard focus while you are typing in it, so other apps keep working normally.
+            class Root extends LinearLayout {
+              Root(Context c) { super(c); }
+              @Override public boolean dispatchTouchEvent(MotionEvent e) {
+                if (e.getActionMasked() == MotionEvent.ACTION_OUTSIDE) { focusPanel(false); return true; }
+                return super.dispatchTouchEvent(e);
+              }
+              @Override public boolean dispatchKeyEvent(KeyEvent e) {
+                if (e.getKeyCode() == KeyEvent.KEYCODE_BACK && e.getAction() == KeyEvent.ACTION_UP) { focusPanel(false); return true; }
+                return super.dispatchKeyEvent(e);
+              }
+            }
+
+            class Drag implements View.OnTouchListener {
+              final WindowManager.LayoutParams lp;
+              final View win;
+              final Runnable tap;
+              final String kx, ky;
+              int sx, sy;
+              float dx, dy;
+              boolean moved;
+
+              Drag(WindowManager.LayoutParams lp, View win, Runnable tap, String kx, String ky) {
+                this.lp = lp; this.win = win; this.tap = tap; this.kx = kx; this.ky = ky;
+              }
+
+              @Override public boolean onTouch(View v, MotionEvent e) {
+                switch (e.getActionMasked()) {
+                  case MotionEvent.ACTION_DOWN: {
+                    sx = lp.x; sy = lp.y; dx = e.getRawX(); dy = e.getRawY(); moved = false;
+                    return true;
+                  }
+                  case MotionEvent.ACTION_MOVE: {
+                    float mx = e.getRawX() - dx, my = e.getRawY() - dy;
+                    if (!moved && Math.hypot(mx, my) > dp(6)) moved = true;
+                    if (moved) { lp.x = sx + (int) mx; lp.y = sy + (int) my; clampLp(lp); upd(win, lp); }
+                    return true;
+                  }
+                  case MotionEvent.ACTION_UP: {
+                    if (moved) { st.put(kx, lp.x); st.put(ky, lp.y); }
+                    else if (tap != null) tap.run();
+                    return true;
+                  }
+                }
+                return true;
+              }
+            }
+
+            // ---------- UI ----------
+            void build() {
+              metrics();
+              plp = mk(Math.min(st.i("pw", dp(300)), sw - dp(16)), Math.min(st.i("ph", dp(380)), sh - dp(100)));
+              plp.x = st.i("px", dp(24)); plp.y = st.i("py", dp(120));
+              plp.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_PAN;
+              blp = mk(dp(52), dp(52));
+              blp.x = st.i("bx", dp(8)); blp.y = st.i("by", dp(220));
+
+              panel = new Root(ui);
+              panel.setOrientation(LinearLayout.VERTICAL);
+              panel.setBackground(rounded(INK, 18, 0x33FFFFFF));
+
+              // header (drag handle)
+              LinearLayout head = new LinearLayout(ui);
+              head.setGravity(Gravity.CENTER_VERTICAL);
+              head.setPadding(dp(16), 0, dp(10), 0);
+              TextView title = t("notes", 18, CREAM, sans, TRACK);
+              head.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+              copyBtn = pill("copy", YEL, 0xFF141414);
+              copyBtn.setOnClickListener(v -> copyCurrent());
+              TextView hide = pill("hide", CHIP, CREAM);
+              hide.setOnClickListener(v -> minimize());
+              LinearLayout.LayoutParams pl = new LinearLayout.LayoutParams(-2, dp(28));
+              pl.leftMargin = dp(6);
+              head.addView(copyBtn, pl);
+              head.addView(hide, pl);
+              head.setOnTouchListener(new Drag(plp, panel, null, "px", "py"));
+              panel.addView(head, new LinearLayout.LayoutParams(-1, dp(46)));
+
+              // tabs
+              tabScroll = new HorizontalScrollView(ui);
+              tabScroll.setHorizontalScrollBarEnabled(false);
+              tabScroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
+              tabs = new LinearLayout(ui);
+              tabs.setGravity(Gravity.CENTER_VERTICAL);
+              tabs.setPadding(dp(12), 0, dp(12), 0);
+              tabScroll.addView(tabs, new FrameLayout.LayoutParams(-2, -1));
+              panel.addView(tabScroll, new LinearLayout.LayoutParams(-1, dp(36)));
+
+              // editor (Instrument Serif)
+              ed = new EditText(ui);
+              ed.setBackground(null);
+              ed.setTypeface(serif);
+              ed.setTextSize(TypedValue.COMPLEX_UNIT_SP, 19);
+              ed.setLetterSpacing(-0.01f);
+              ed.setLineSpacing(0, 1.05f);
+              ed.setTextColor(CREAM);
+              ed.setHint("type anything…");
+              ed.setHintTextColor(0x55F2EDE0);
+              ed.setHighlightColor(0x66FFD43B);
+              ed.setGravity(Gravity.TOP | Gravity.START);
+              ed.setPadding(dp(16), dp(10), dp(16), dp(6));
+              ed.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+              if (Build.VERSION.SDK_INT >= 29) ed.setTextCursorDrawable(R.drawable.cursor);
+              ed.setOnTouchListener((v, e) -> { if (e.getAction() == MotionEvent.ACTION_DOWN) focusPanel(true); return false; });
+              ed.addTextChangedListener(new TextWatcher() {
+                public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
+                public void onTextChanged(CharSequence s, int a, int b, int c) {}
+                public void afterTextChanged(Editable s) {
+                  if (loading) return;
+                  st.notes.set(st.cur, s.toString());
+                  count();
+                  h.removeCallbacks(saveR);
+                  h.postDelayed(saveR, 250);
+                }
+              });
+              panel.addView(ed, new LinearLayout.LayoutParams(-1, 0, 1));
+
+              // footer: delete . counter . resize grip
+              LinearLayout foot = new LinearLayout(ui);
+              foot.setGravity(Gravity.CENTER_VERTICAL);
+              foot.setPadding(dp(16), 0, 0, 0);
+              delBtn = t("delete", 12, 0xFFFF8A80, sans, TRACK);
+              delBtn.setPadding(0, dp(8), dp(12), dp(8));
+              delBtn.setOnClickListener(v -> deleteNote());
+              counter = t("", 12, DIM, sans, TRACK);
+              counter.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+              View grip = new View(ui) {
+                final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+                { p.setColor(DIM); p.setStrokeWidth(dp(1.5f)); p.setStrokeCap(Paint.Cap.ROUND); }
+                @Override protected void onDraw(Canvas c) {
+                  int ww = getWidth(), hh = getHeight();
+                  for (int i = 1; i <= 3; i++) {
+                    float o = dp(4) * i;
+                    c.drawLine(ww - dp(8), hh - dp(8) - o, ww - dp(8) - o, hh - dp(8), p);
+                  }
+                }
+              };
+              grip.setOnTouchListener(new View.OnTouchListener() {
+                int w0, h0;
+                float x0, y0;
+                @Override public boolean onTouch(View v, MotionEvent e) {
+                  switch (e.getActionMasked()) {
+                    case MotionEvent.ACTION_DOWN:
+                      w0 = plp.width; h0 = plp.height; x0 = e.getRawX(); y0 = e.getRawY();
+                      return true;
+                    case MotionEvent.ACTION_MOVE:
+                      plp.width = Math.max(dp(220), Math.min(w0 + (int) (e.getRawX() - x0), sw));
+                      plp.height = Math.max(dp(200), Math.min(h0 + (int) (e.getRawY() - y0), sh));
+                      upd(panel, plp);
+                      return true;
+                    case MotionEvent.ACTION_UP:
+                      st.put("pw", plp.width); st.put("ph", plp.height);
+                      return true;
+                  }
+                  return true;
+                }
+              });
+              foot.addView(delBtn, new LinearLayout.LayoutParams(-2, -2));
+              foot.addView(counter, new LinearLayout.LayoutParams(0, -2, 1));
+              foot.addView(grip, new LinearLayout.LayoutParams(dp(34), dp(34)));
+              panel.addView(foot, new LinearLayout.LayoutParams(-1, dp(34)));
+
+              // minimized bubble
+              bubble = new FrameLayout(ui);
+              bubble.setBackground(rounded(YEL, 26, 0));
+              ImageView iv = new ImageView(ui);
+              iv.setImageResource(R.drawable.ic_note);
+              iv.setColorFilter(0xFF141414);
+              bubble.addView(iv, new FrameLayout.LayoutParams(dp(26), dp(26), Gravity.CENTER));
+              bubble.setOnTouchListener(new Drag(blp, bubble, this::expand, "bx", "by"));
+            }
+
+            // ---------- show / hide ----------
+            void expand() {
+              expanded = true;
+              st.put("exp", 1);
+              if (bAdded) { rm(bubble); bAdded = false; }
+              if (!pAdded) {
+                clampLp(plp);
+                plp.flags |= NOFOCUS;
+                loadEditor();
+                rebuildTabs();
+                try { wm.addView(panel, plp); pAdded = true; } catch (Exception e) { fail(); return; }
+              }
+              notifyUpdate();
+            }
+
+            void minimize() {
+              h.removeCallbacks(saveR);
+              st.save();
+              focusPanel(false);
+              expanded = false;
+              st.put("exp", 0);
+              if (pAdded) { rm(panel); pAdded = false; }
+              if (!bAdded) {
+                clampLp(blp);
+                try { wm.addView(bubble, blp); bAdded = true; } catch (Exception e) { fail(); return; }
+              }
+              notifyUpdate();
+            }
+
+            void toggle() { if (expanded) minimize(); else expand(); }
+
+            void fail() {
+              Toast.makeText(this, "Float Notes needs the 'display over other apps' permission", Toast.LENGTH_LONG).show();
+              quit();
+            }
+
+            void quit() {
+              h.removeCallbacksAndMessages(null);
+              st.save();
+              if (pAdded) { focusPanel(false); rm(panel); pAdded = false; }
+              if (bAdded) { rm(bubble); bAdded = false; }
+              stopForeground(STOP_FOREGROUND_REMOVE);
+              stopSelf();
+            }
+
+            void focusPanel(boolean f) {
+              if (!pAdded) return;
+              boolean isF = (plp.flags & NOFOCUS) == 0;
+              if (f == isF) return;
+              if (f) plp.flags &= ~NOFOCUS;
+              else {
+                imm.hideSoftInputFromWindow(ed.getWindowToken(), 0);
+                plp.flags |= NOFOCUS;
+              }
+              upd(panel, plp);
+              if (f) { h.postDelayed(showIme, 120); h.postDelayed(showIme, 400); }
+            }
+
+            // ---------- notes ----------
+            void loadEditor() {
+              loading = true;
+              ed.setText(st.notes.get(st.cur));
+              ed.setSelection(ed.length());
+              loading = false;
+              count();
+            }
+
+            void count() {
+              String s = st.notes.get(st.cur), tr = s.trim();
+              int w = tr.isEmpty() ? 0 : tr.split("\\s+").length;
+              counter.setText(w + (w == 1 ? " word" : " words") + " · " + s.length());
+            }
+
+            String title(int i) {
+              String s = st.notes.get(i).trim();
+              int nl = s.indexOf('\n');
+              if (nl >= 0) s = s.substring(0, nl).trim();
+              if (s.isEmpty()) return "note " + (i + 1);
+              return s.length() > 14 ? s.substring(0, 14).trim() + "…" : s;
+            }
+
+            String makeSig() {
+              StringBuilder b = new StringBuilder().append(st.cur);
+              for (int i = 0; i < st.notes.size(); i++) b.append('|').append(title(i));
+              return b.toString();
+            }
+
+            void refreshTabs() { if (pAdded && !makeSig().equals(sig)) rebuildTabs(); }
+
+            void rebuildTabs() {
+              tabs.removeAllViews();
+              for (int i = 0; i < st.notes.size(); i++) {
+                final int idx = i;
+                boolean sel = i == st.cur;
+                TextView c = t(title(i), 13, sel ? 0xFF141414 : CREAM, sans, TRACK);
+                c.setGravity(Gravity.CENTER);
+                c.setPadding(dp(12), 0, dp(12), 0);
+                c.setBackground(rounded(sel ? YEL : CHIP, 14, 0));
+                c.setOnClickListener(v -> select(idx));
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, dp(26));
+                lp.rightMargin = dp(6);
+                tabs.addView(c, lp);
+              }
+              TextView plus = t("+", 17, CREAM, sans, 0);
+              plus.setGravity(Gravity.CENTER);
+              plus.setBackground(rounded(CHIP, 14, 0));
+              plus.setOnClickListener(v -> newNote());
+              tabs.addView(plus, new LinearLayout.LayoutParams(dp(34), dp(26)));
+              sig = makeSig();
+              final View selected = tabs.getChildAt(st.cur);
+              tabScroll.post(() -> tabScroll.smoothScrollTo(Math.max(0, selected.getLeft() - dp(40)), 0));
+            }
+
+            void select(int i) {
+              h.removeCallbacks(saveR);
+              st.cur = i;
+              st.save();
+              resetDel.run();
+              loadEditor();
+              rebuildTabs();
+              notifyUpdate();
+            }
+
+            void newNote() {
+              h.removeCallbacks(saveR);
+              st.notes.add("");
+              st.cur = st.notes.size() - 1;
+              st.save();
+              loadEditor();
+              rebuildTabs();
+              notifyUpdate();
+              focusPanel(true);
+            }
+
+            void deleteNote() {
+              String s = st.notes.get(st.cur);
+              if (!s.trim().isEmpty() && !confirm) {
+                confirm = true;
+                delBtn.setText("sure?");
+                h.postDelayed(resetDel, 2500);
+                return;
+              }
+              h.removeCallbacks(resetDel);
+              resetDel.run();
+              h.removeCallbacks(saveR);
+              if (st.notes.size() == 1) st.notes.set(0, "");
+              else { st.notes.remove(st.cur); st.cur = Math.min(st.cur, st.notes.size() - 1); }
+              st.save();
+              loadEditor();
+              rebuildTabs();
+              notifyUpdate();
+            }
+
+            void copyCurrent() {
+              String s = st.notes.get(st.cur);
+              if (s.isEmpty()) { Toast.makeText(this, "Nothing to copy", Toast.LENGTH_SHORT).show(); return; }
+              ((ClipboardManager) getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(ClipData.newPlainText("note", s));
+              if (Build.VERSION.SDK_INT < 33) Toast.makeText(this, "Copied", Toast.LENGTH_SHORT).show();
+              if (copyBtn != null) {
+                copyBtn.setText("copied");
+                h.removeCallbacks(resetCopy);
+                h.postDelayed(resetCopy, 1200);
+              }
+            }
+
+            // ---------- notification (the controller) ----------
+            PendingIntent pi(String a, int code) {
+              return PendingIntent.getService(this, code, new Intent(this, NoteService.class).setAction(a),
+                  PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+            }
+
+            Notification notif() {
+              String s = st.notes.get(st.cur).trim();
+              String prev = s.isEmpty() ? "Empty note" : (s.length() > 500 ? s.substring(0, 500) + "…" : s);
+              Notification.Builder b = new Notification.Builder(this, CH)
+                  .setSmallIcon(R.drawable.ic_note)
+                  .setColor(0xFFFFD43B)
+                  .setContentTitle("Note " + (st.cur + 1) + "/" + st.notes.size() + " · tap to " + (expanded ? "minimize" : "open"))
+                  .setContentText(prev.replace('\n', ' '))
+                  .setStyle(new Notification.BigTextStyle().bigText(prev))
+                  .setOngoing(true)
+                  .setOnlyAlertOnce(true)
+                  .setShowWhen(false)
+                  .setCategory(Notification.CATEGORY_SERVICE)
+                  .setContentIntent(pi(A_TOGGLE, 1))
+                  .addAction(0, expanded ? "Minimize" : "Open", pi(A_TOGGLE, 2))
+                  .addAction(0, "Copy", pi(A_COPY, 3))
+                  .addAction(0, "Quit", pi(A_QUIT, 4));
+              if (Build.VERSION.SDK_INT >= 31) b.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE);
+              return b.build();
+            }
+
+            void notifyUpdate() {
+              getSystemService(NotificationManager.class).notify(NID, notif());
+            }
+          }
+          EOF
+
+      - name: Fonts (Space Grotesk + Instrument Serif)
+        working-directory: fn
+        run: |
+          A=app/src/main/assets
+          curl -fsSL -o $A/SpaceGrotesk.ttf "https://raw.githubusercontent.com/google/fonts/main/ofl/spacegrotesk/SpaceGrotesk%5Bwght%5D.ttf" \
+            || { rm -f $A/SpaceGrotesk.ttf; echo "::warning::Space Grotesk download failed, using system sans"; }
+          curl -fsSL -o $A/InstrumentSerif.ttf "https://raw.githubusercontent.com/google/fonts/main/ofl/instrumentserif/InstrumentSerif-Regular.ttf" \
+            || { rm -f $A/InstrumentSerif.ttf; echo "::warning::Instrument Serif download failed, using system serif"; }
+          ls -lh $A
+
+      - name: Signing key
+        env:
+          KS_B64: ${{ secrets.KEYSTORE_BASE64 }}
+          KS_SECRET: ${{ secrets.KEYSTORE_PASSWORD }}
+          KS_ALIAS: ${{ secrets.KEY_ALIAS }}
+        run: |
+          ALIAS="${KS_ALIAS:-floatnotes}"
+          if [ -n "$KS_B64" ] && [ -n "$KS_SECRET" ]; then
+            echo "$KS_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
+            PASS="$KS_SECRET"
+          else
+            echo "::warning::No signing secrets set, generating a throwaway key for this build."
+            PASS="$(openssl rand -hex 16)"
+            keytool -genkeypair -keystore "$RUNNER_TEMP/release.jks" -storepass "$PASS" -keypass "$PASS" \
+              -alias "$ALIAS" -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Float Notes"
+          fi
+          echo "::add-mask::$PASS"
+          {
+            echo "KS_FILE=$RUNNER_TEMP/release.jks"
+            echo "KS_PASS=$PASS"
+            echo "KEY_ALIAS=$ALIAS"
+            echo "VERSION_CODE=${{ github.run_number }}"
+          } >> "$GITHUB_ENV"
+
+      - name: Build release APK
+        working-directory: fn
+        run: gradle assembleRelease --no-daemon --stacktrace
+
+      - name: Name the APK
+        working-directory: fn
+        run: |
+          cp app/build/outputs/apk/release/app-release.apk "FloatNotes-v${{ github.run_number }}.apk"
+          ls -lh FloatNotes-v*.apk
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ github.run_number }}
+          name: Float Notes v${{ github.run_number }}
+          files: fn/FloatNotes-v${{ github.run_number }}.apk
+          body: |
+            Floating notepad, signed release build.
+
+            **Install:** download the APK, open it, allow "install unknown apps" if asked.
+            **First launch:** grant "Display over other apps" and notifications.
+            **Control it from the notification:** tap it to minimize or open, plus Copy and Quit.
