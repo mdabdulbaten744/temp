@@ -1,0 +1,277 @@
+name: Capture screenshots and videos
+
+# Put this file at .github/workflows/capture-media.yml
+# Run it from the Actions tab (Run workflow). Nothing runs automatically.
+
+on:
+  workflow_dispatch:
+    inputs:
+      commit_media:
+        description: "Also commit the media/ folder back to the repo"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  capture:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install Playwright and ffmpeg
+        run: |
+          npm install --no-save --no-package-lock playwright
+          npx playwright install --with-deps chromium
+          command -v ffmpeg >/dev/null || sudo apt-get install -y ffmpeg
+
+      - name: Write capture script
+        run: |
+          cat > capture.mjs <<'EOF'
+          import { chromium } from 'playwright';
+          import { execFileSync } from 'node:child_process';
+          import fs from 'node:fs';
+          import path from 'node:path';
+
+          // 16:9 desktop landscape. At this size the side panel hits its 420px cap
+          // and the default 2:1 canvas fills the stage width.
+          const VIEWPORT = { width: 1920, height: 1080 };
+          const BASE = 'http://localhost:8000';
+          const APPS = [
+            { slug: 'grunge-typography-studio', file: 'grunge-typography-studio.html' },
+            { slug: 'newspaper-cutout-studio', file: 'newspaper-cutout-studio.html' },
+          ];
+
+          const pad = (n) => String(n).padStart(2, '0');
+
+          function locate(file) {
+            const out = execFileSync(
+              'find',
+              ['.', '-name', file, '-not', '-path', './node_modules/*'],
+              { encoding: 'utf8' }
+            ).split('\n').filter(Boolean);
+            if (!out.length) throw new Error('Cannot find ' + file + ' in the repo');
+            return BASE + '/' + out[0].replace(/^\.\//, '');
+          }
+
+          // Waits for every Google Font (latin subsets) so nothing falls back to a system font.
+          async function prepare(page, url) {
+            await page.goto(url, { waitUntil: 'networkidle', timeout: 60000 });
+            const report = await page.evaluate(async () => {
+              await document.fonts.ready;
+              const faces = [...document.fonts].filter((f) => {
+                const r = f.unicodeRange || '';
+                return r.includes('U+0000-00FF') || r === 'U+0-10FFFF';
+              });
+              await Promise.allSettled(faces.map((f) => f.load()));
+              await document.fonts.ready;
+              return faces.filter((f) => f.status === 'loaded').length + '/' + faces.length;
+            });
+            console.log('  fonts loaded: ' + report);
+            await page.waitForTimeout(4000); // preset thumbnails and canvas redraws
+            await page.mouse.move(30, 1050); // park the cursor on empty background
+          }
+
+          // Read-only snapshot of every control that has an id.
+          const snapshot = (page) =>
+            page.evaluate(() => {
+              const o = {};
+              document.querySelectorAll('input[id],select[id],textarea[id]').forEach((e) => {
+                o[e.id] = e.type === 'checkbox' || e.type === 'radio' ? e.checked : e.value;
+              });
+              return o;
+            });
+
+          async function guard(page, before, label) {
+            const after = await snapshot(page);
+            const changed = Object.keys(before).filter((k) => k in after && before[k] !== after[k]);
+            if (changed.length) console.log('::warning::' + label + ': values changed: ' + changed.join(', '));
+            else console.log('  control values unchanged (' + label + ')');
+          }
+
+          const metrics = (page) =>
+            page.evaluate(() => {
+              const e = document.querySelector('.sections');
+              return { sh: e.scrollHeight, ch: e.clientHeight };
+            });
+
+          const setScroll = (page, y) =>
+            page.evaluate((y) => { document.querySelector('.sections').scrollTop = y; }, y);
+
+          // Scrolls the panel by script. No wheel or pointer events, so sliders are never touched.
+          const smoothScroll = (page, to, ms) =>
+            page.evaluate(
+              ([to, ms]) =>
+                new Promise((resolve) => {
+                  const el = document.querySelector('.sections');
+                  const from = el.scrollTop;
+                  const t0 = performance.now();
+                  const step = (t) => {
+                    const p = Math.min(1, (t - t0) / ms);
+                    const e = p < 0.5 ? 2 * p * p : 1 - Math.pow(-2 * p + 2, 2) / 2;
+                    el.scrollTop = from + (to - from) * e;
+                    if (p < 1) requestAnimationFrame(step); else resolve();
+                  };
+                  requestAnimationFrame(step);
+                }),
+              [to, ms]
+            );
+
+          async function openTab(page, key) {
+            await page.click('.tab[role="tab"][data-t="' + key + '"]');
+            await setScroll(page, 0);
+            await page.mouse.move(30, 1050);
+            await page.waitForTimeout(1800);
+          }
+
+          // One screenshot if the tab fits. Otherwise scrolled screenshots from top to bottom.
+          async function shootTab(page, prefix) {
+            const { sh, ch } = await metrics(page);
+            const maxTop = sh - ch;
+            if (maxTop <= 2) {
+              await page.screenshot({ path: prefix + '.png' });
+              return false;
+            }
+            const stride = Math.floor(ch * 0.85);
+            let y = 0, i = 1;
+            for (;;) {
+              await setScroll(page, Math.min(y, maxTop));
+              await page.waitForTimeout(500);
+              await page.screenshot({ path: prefix + '-part-' + pad(i) + '.png' });
+              if (y >= maxTop) break;
+              y += stride; i++;
+            }
+            await setScroll(page, 0);
+            return true;
+          }
+
+          async function scrollDownAndUp(page, maxTop) {
+            const down = Math.min(9000, Math.max(2500, maxTop * 4));
+            await page.waitForTimeout(800);
+            await smoothScroll(page, maxTop, down);
+            await page.waitForTimeout(1200);
+            await smoothScroll(page, 0, Math.round(down * 0.6));
+            await page.waitForTimeout(800);
+          }
+
+          async function recordVideo(browser, url, outBase, tmpDir, body) {
+            const ctx = await browser.newContext({
+              viewport: VIEWPORT,
+              recordVideo: { dir: tmpDir, size: VIEWPORT },
+            });
+            const page = await ctx.newPage();
+            const t0 = Date.now();
+            const video = page.video();
+            await prepare(page, url);
+            const trim = Math.max(0, (Date.now() - t0) / 1000 - 0.2); // cut the blank loading part
+            const before = await snapshot(page);
+            await body(page);
+            await guard(page, before, path.basename(outBase));
+            await ctx.close();
+            const webm = outBase + '.webm';
+            await video.saveAs(webm);
+            execFileSync('ffmpeg', [
+              '-y', '-loglevel', 'error', '-ss', trim.toFixed(2), '-i', webm,
+              '-c:v', 'libx264', '-crf', '20', '-pix_fmt', 'yuv420p',
+              '-movflags', '+faststart', outBase + '.mp4',
+            ]);
+            fs.unlinkSync(webm);
+          }
+
+          const browser = await chromium.launch();
+          const tmpDir = fs.mkdtempSync('pwvideo-');
+
+          for (const app of APPS) {
+            const url = locate(app.file);
+            const shots = path.join('media', app.slug, 'screenshots');
+            const vids = path.join('media', app.slug, 'videos');
+            fs.mkdirSync(shots, { recursive: true });
+            fs.mkdirSync(vids, { recursive: true });
+            console.log('\n== ' + app.slug + ' (' + url + ')');
+
+            // 1) Screenshots
+            const ctx = await browser.newContext({ viewport: VIEWPORT, deviceScaleFactor: 1 });
+            const page = await ctx.newPage();
+            await prepare(page, url);
+            const before = await snapshot(page);
+
+            const tabs = await page.$$eval('.tab[role="tab"]', (els) =>
+              els.map((e) => ({ key: e.dataset.t, label: e.textContent.trim().toLowerCase() }))
+            );
+            console.log('  tabs: ' + tabs.map((t) => t.key).join(', '));
+
+            const first = await metrics(page);
+            const initialScrolls = first.sh - first.ch > 2;
+
+            await page.screenshot({ path: path.join(shots, '01-initial.png') });
+            await page.locator('#stage').screenshot({ path: path.join(shots, '02-canvas-only.png') });
+
+            const overflow = {};
+            let n = 3;
+            for (const t of tabs) {
+              await openTab(page, t.key);
+              const m = await metrics(page);
+              overflow[t.key] = Math.max(0, m.sh - m.ch);
+              await shootTab(page, path.join(shots, pad(n++) + '-tab-' + t.label));
+            }
+            await guard(page, before, 'screenshots');
+            await ctx.close();
+
+            // 2) Video of the initial view scrolling, only if the panel scrolls
+            if (initialScrolls) {
+              await recordVideo(browser, url, path.join(vids, '01-scroll-initial'), tmpDir, async (p) => {
+                await p.waitForTimeout(1500);
+                const m = await metrics(p);
+                await scrollDownAndUp(p, m.sh - m.ch);
+              });
+            } else {
+              console.log('  initial view needs no scrolling, so no scroll video');
+            }
+
+            // 3) Video browsing through every tab (scrolls inside a tab only if it needs it)
+            await recordVideo(browser, url, path.join(vids, '02-tab-tour'), tmpDir, async (p) => {
+              await p.waitForTimeout(1500);
+              for (const t of tabs) {
+                await openTab(p, t.key);
+                await p.waitForTimeout(1200);
+                if (overflow[t.key] > 2) await scrollDownAndUp(p, overflow[t.key]);
+              }
+              await p.waitForTimeout(1500);
+            });
+          }
+
+          await browser.close();
+          fs.rmSync(tmpDir, { recursive: true, force: true });
+          console.log('\nDone.');
+          EOF
+
+      - name: Capture
+        run: |
+          python3 -m http.server 8000 >/dev/null 2>&1 &
+          SERVER=$!
+          sleep 2
+          node capture.mjs
+          kill $SERVER
+
+      - name: Upload media
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: media
+          path: media/
+          if-no-files-found: warn
+
+      - name: Commit media
+        if: ${{ inputs.commit_media }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add media
+          git commit -m "Add captured screenshots and videos" || echo "Nothing to commit"
+          git push
